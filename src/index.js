@@ -8,6 +8,7 @@
 // Secrets (Cloudflare → Worker → Settings → Variables and Secrets):
 //   KME_USER, KME_PASSWORD         your login
 //   FIREBASE_SERVICE_ACCOUNT       Sports Hub sign-ups (Firebase service account JSON)
+//   (My Gun Collection sign-ups need no secret: wrangler.toml binds that app's database as MGC_DB, read only here.)
 //   ASC_KEY_ID, ASC_ISSUER_ID,     App Store downloads (App Store Connect API key,
 //   ASC_PRIVATE_KEY, ASC_VENDOR      Sales role or higher, and your vendor number)
 import APP_HTML from './app.html';
@@ -172,6 +173,7 @@ async function api(req, env, url, ctx) {
   if (p === '/api/app') return json(await appDetail(env, String(url.searchParams.get('app') || ''), days));
   if (p === '/api/errors') return json(await errors(env, days));
   if (p === '/api/sportshub') return json(await sportsHub(env, url.searchParams.get('fresh') === '1'));
+  if (p === '/api/mgc') return json(await gunCollection(env));
   if (p === '/api/appstore') return json(await appStore(env, days));
   if (p === '/api/appstore/sync' && req.method === 'POST') {
     if (!ascReady(env)) return json({ error: 'App Store keys aren’t set up yet.' }, 400);
@@ -182,6 +184,7 @@ async function api(req, env, url, ctx) {
     origin: url.origin,
     login: true,
     sportsHub: !!env.FIREBASE_SERVICE_ACCOUNT,
+    gunCollection: !!env.MGC_DB,
     appStore: ascReady(env),
     appStoreMissing: ['ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_PRIVATE_KEY', 'ASC_VENDOR'].filter((k) => !env[k]),
     tz: env.TZ || 'America/New_York',
@@ -341,6 +344,32 @@ async function sportsHub(env, fresh) {
   };
   await kvSet(env, 'sportshub', out);
   return out;
+}
+
+// ---------- My Gun Collection ----------
+// Reads that app's own database (bound as MGC_DB). Never writes to it.
+const MGC_INTERNAL = /^(kollin|test|mgc-review-.*)$/; // your own, test and Apple review accounts
+const MGC_PLANS = { mgc_pro_monthly: 'Pro monthly', mgc_pro_yearly: 'Pro yearly' };
+async function gunCollection(env) {
+  if (!env.MGC_DB) return { setup: false };
+  const rows = (await env.MGC_DB.prepare('SELECT u.username, u.created, u.pro_until, u.pro_source, (SELECT COUNT(*) FROM guns g WHERE g.username = u.username) AS guns, (SELECT MAX(s.created) FROM sessions s WHERE s.username = u.username) AS last_login, p.handle FROM users u LEFT JOIN profiles p ON p.username = u.username ORDER BY u.created DESC LIMIT 2000').all()).results;
+  const now = Date.now();
+  const accounts = rows.map((r) => ({ username: r.username, handle: r.handle || '', created: r.created, lastLogin: r.last_login || 0, guns: r.guns || 0, pro: r.pro_until > now, plan: MGC_PLANS[r.pro_source] || r.pro_source || '', internal: MGC_INTERNAL.test(r.username) }));
+  const real = accounts.filter((a) => !a.internal);
+  const list = dayList(env, 30), perDay = Object.fromEntries(list.map((d) => [d, 0]));
+  for (const a of real) { const d = dayOf(a.created, env); if (d in perDay) perDay[d]++; }
+  return {
+    setup: true, at: now,
+    totals: {
+      accounts: real.length,
+      new7: real.filter((a) => now - a.created < 7 * DAY_MS).length,
+      new30: real.filter((a) => now - a.created < 30 * DAY_MS).length,
+      pro: real.filter((a) => a.pro).length,
+      withGuns: real.filter((a) => a.guns > 0).length,
+    },
+    days: list, daily: list.map((d) => perDay[d]),
+    accounts,
+  };
 }
 
 // ---------- App Store Connect ----------

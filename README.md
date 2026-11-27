@@ -5,6 +5,7 @@ Private analytics for all of Kollin's apps, in one place:
 - **Visits** for every app that loads the tracker: visits, people (devices), new people, pages, how they open it (iPhone app, Home Screen, browser), countries, where they came from.
 - **Errors** your users hit, grouped, with how many people and when.
 - **Sports Hub sign-ups**: every account (email, joined, last active, teams) and every team (plan, owner, people).
+- **My Gun Collection sign-ups**: every account (username, when it was created, last sign-in, guns, Pro), read straight from that app's D1 database (`MGC_DB` binding in `wrangler.toml`, no secret needed).
 - **App Store downloads**: first-time downloads, redownloads, updates and in-app purchases per app, by day and country.
 
 One Cloudflare Worker (`kme-apps`) serves the dashboard and stores data in the D1 database `kme-apps`. It's locked with one username and password.
