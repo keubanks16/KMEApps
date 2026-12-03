@@ -384,36 +384,67 @@ async function ascToken(env) {
 }
 // Apple's daily reports use Pacific time and show up the next morning.
 const pacificDay = (ts) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts));
+// Apple's report API now and then answers 5xx/429 for no reason; try again before giving up.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function ascFetch(url, tok) {
+  let r;
+  for (const wait of [0, 1500, 4000]) {
+    if (wait) await sleep(wait);
+    r = await fetch(url, { headers: { Authorization: 'Bearer ' + tok, Accept: 'application/a-gzip' } });
+    if (r.status < 500 && r.status !== 429) return r;
+  }
+  return r;
+}
+let ascVersion = '1_1'; // remembered so each day costs one request, not two
 async function ascReport(env, tok, day) {
-  for (const version of ['1_1', '1_0']) {
+  for (const version of ascVersion === '1_1' ? ['1_1', '1_0'] : ['1_0']) {
     const qs = new URLSearchParams({ 'filter[frequency]': 'DAILY', 'filter[reportType]': 'SALES', 'filter[reportSubType]': 'SUMMARY', 'filter[vendorNumber]': String(env.ASC_VENDOR).trim(), 'filter[reportDate]': day, 'filter[version]': version });
-    const r = await fetch('https://api.appstoreconnect.apple.com/v1/salesReports?' + qs, { headers: { Authorization: 'Bearer ' + tok, Accept: 'application/a-gzip' } });
-    if (r.status === 404) { const t = await r.text(); if (/version/i.test(t) && version === '1_1') continue; return []; }
-    if (r.status === 400 && version === '1_1') continue;
-    if (!r.ok) throw new Error('App Store Connect said ' + r.status + ': ' + clip(await r.text(), 200));
+    const r = await ascFetch('https://api.appstoreconnect.apple.com/v1/salesReports?' + qs, tok);
+    if (r.status === 404) { const t = await r.text(); if (/version/i.test(t) && version === '1_1') { ascVersion = '1_0'; continue; } return []; }
+    if (r.status === 400 && version === '1_1') { ascVersion = '1_0'; continue; }
+    if (!r.ok) { const e = new Error('App Store Connect said ' + r.status + ': ' + clip(await r.text(), 200)); e.status = r.status; throw e; }
     const text = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
     const lines = text.split('\n').filter(Boolean);
+    if (!lines.length) return [];
     const head = lines.shift().split('\t');
     const col = (n) => head.indexOf(n);
     const C = { title: col('Title'), sku: col('SKU'), parent: col('Parent Identifier'), ptype: col('Product Type Identifier'), units: col('Units'), proceeds: col('Developer Proceeds'), country: col('Country Code'), cur: col('Currency of Proceeds'), apple: col('Apple Identifier') };
-    return lines.map((l) => l.split('\t')).map((c) => ({ title: c[C.title] || '', sku: c[C.sku] || '', parent: c[C.parent] || '', ptype: c[C.ptype] || '', units: Number(c[C.units]) || 0, proceeds: (Number(c[C.proceeds]) || 0) * (Number(c[C.units]) || 0), country: c[C.country] || '', currency: c[C.cur] || '', apple: c[C.apple] || '' }));
+    return lines.map((l) => l.split('\t')).map((c) => ({ title: c[C.title] || '', sku: c[C.sku] || '', parent: c[C.parent] || '', ptype: c[C.ptype] || '', units: Number(c[C.units]) || 0, proceeds: (Number(c[C.proceeds]) || 0) * (Number(c[C.units]) || 0), country: c[C.country] || '', currency: c[C.cur] || '' , apple: c[C.apple] || '' }));
   }
   return [];
 }
+// Days older than this are final at Apple, so once saved they aren't fetched again.
+const ASC_FRESH_DAYS = 4;
 async function ascSync(env, days) {
   const tok = await ascToken(env);
+  const done = new Set((await kvGet(env, 'ascDone')) || []);
   let rows = 0, fetched = 0;
+  const failed = [];
+  let lastErr = '';
   for (let i = 1; i <= days; i++) {
     const day = pacificDay(Date.now() - i * DAY_MS);
-    const list = await ascReport(env, tok, day);
+    if (i > ASC_FRESH_DAYS && done.has(day)) continue;
+    let list;
+    try { list = await ascReport(env, tok, day); }
+    catch (e) {
+      // Auth/setup problems will fail every day the same way, so stop and say so.
+      if (e.status === 401 || e.status === 403) throw e;
+      failed.push(day); lastErr = e.message;
+      continue; // keep whatever was saved for this day before
+    }
     fetched++;
     const stmts = [env.DB.prepare('DELETE FROM downloads WHERE day = ?').bind(day)];
     for (const x of list) stmts.push(env.DB.prepare('INSERT INTO downloads (day, title, sku, parent, apple_id, ptype, units, country, proceeds, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(day, x.title, x.sku, x.parent, x.apple, x.ptype, x.units, x.country, x.proceeds, x.currency));
     await env.DB.batch(stmts);
     rows += list.length;
+    done.add(day);
   }
-  await kvSet(env, 'ascSync', { at: Date.now(), days: fetched, rows });
-  return { ok: true, days: fetched, rows };
+  // Keep the "done" list to the last ~400 days.
+  const cutoff = pacificDay(Date.now() - 400 * DAY_MS);
+  await kvSet(env, 'ascDone', [...done].filter((d) => d >= cutoff));
+  if (fetched || !failed.length) await kvSet(env, 'ascSync', { at: Date.now(), days: fetched, rows, failed });
+  if (!fetched && failed.length) throw new Error('Apple’s report server is having trouble right now (' + lastErr + '). Try Sync again in a bit.');
+  return { ok: true, days: fetched, rows, failed };
 }
 // Product types: 1* = new download, 3* = redownload, 7* = update, IA*/FI1 = in-app purchase.
 const ptKind = (t) => (/^(1|F1)/.test(t) ? 'new' : /^(3|F3)/.test(t) ? 're' : /^(7|F7)/.test(t) ? 'update' : /^(IA|FI)/.test(t) ? 'iap' : 'other');

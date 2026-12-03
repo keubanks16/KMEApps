@@ -360,7 +360,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     else if (a === 'shRefresh') { S.data.sportshub.loading = true; render(); load('sportshub', '/api/sportshub?fresh=1'); }
     else if (a === 'ascSync') {
       S.busy = true; render();
-      api('/api/appstore/sync?days=' + Math.min(S.days, 60), { method: 'POST' }).then(function (r) { toast('Synced ' + r.days + ' days'); }).catch(function (err) { if (err.message !== 'signin') toast(err.message); }).then(function () { S.busy = false; loadTab(); });
+      api('/api/appstore/sync?days=' + Math.min(S.days, 60), { method: 'POST' }).then(function (r) { toast(r.failed && r.failed.length ? 'Synced ' + r.days + ' days. Apple didn’t answer for ' + r.failed.length + ' (' + r.failed.join(', ') + '), will retry next sync.' : r.days ? 'Synced ' + r.days + ' days' : 'Already up to date'); }).catch(function (err) { if (err.message !== 'signin') toast(err.message); }).then(function () { S.busy = false; loadTab(); });
     }
     else if (a === 'logout') { api('/api/logout', { method: 'POST' }).then(function () { S.me = { signedIn: false, setup: true }; S.data = {}; render(); }); }
   });
