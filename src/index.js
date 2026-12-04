@@ -11,6 +11,7 @@
 //   (My Gun Collection sign-ups need no secret: wrangler.toml binds that app's database as MGC_DB, read only here.)
 //   ASC_KEY_ID, ASC_ISSUER_ID,     App Store downloads (App Store Connect API key,
 //   ASC_PRIVATE_KEY, ASC_VENDOR      Sales role or higher, and your vendor number)
+//   CF_API_TOKEN                   Cloudflare costs per app (read-only API token; CF_ACCOUNT_ID optional)
 import APP_HTML from './app.html';
 import TRACKER from './kme.txt';
 
@@ -37,6 +38,8 @@ export default {
     ctx.waitUntil((async () => {
       await ensure(env);
       if (ascReady(env)) await ascSync(env, 3).catch(() => {});
+      // Keep this month's costs warm, and lock in last month's while Cloudflare still has all of its usage.
+      if (cfReady(env)) { await cost(env, 'this', true).catch(() => {}); await cost(env, 'last', false).catch(() => {}); }
       await env.DB.prepare('DELETE FROM events WHERE ts < ?').bind(Date.now() - 400 * DAY_MS).run();
       await env.DB.prepare('DELETE FROM logins WHERE ts < ?').bind(Date.now() - 30 * DAY_MS).run();
     })());
@@ -180,12 +183,15 @@ async function api(req, env, url, ctx) {
     const r = await ascSync(env, Math.min(days, 60));
     return json(r);
   }
+  if (p === '/api/cost') return json(await cost(env, url.searchParams.get('period') === 'last' ? 'last' : 'this', url.searchParams.get('fresh') === '1'));
+  if (p === '/api/cost/fee' && req.method === 'POST') { let d = {}; try { d = await req.json(); } catch {} const fee = Number(d.fee); if (!(fee >= 0 && fee <= 10000)) return json({ error: 'Enter the monthly fee as a number, like 5.' }, 400); return json(await costSetFee(env, fee)); }
   if (p === '/api/setup') return json({
     origin: url.origin,
     login: true,
     sportsHub: !!env.FIREBASE_SERVICE_ACCOUNT,
     gunCollection: !!env.MGC_DB,
     appStore: ascReady(env),
+    costs: cfReady(env),
     appStoreMissing: ['ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_PRIVATE_KEY', 'ASC_VENDOR'].filter((k) => !env[k]),
     tz: env.TZ || 'America/New_York',
   });
@@ -464,4 +470,208 @@ async function appStore(env, days) {
   }
   const sync = await kvGet(env, 'ascSync');
   return { setup: true, days: list, lastSync: sync, apps: Object.values(apps).map((a) => Object.assign(a, { daily: list.map((d) => a.daily[d]) })).sort((x, y) => y.new - x.new), countries: Object.entries(countries).sort((a, b) => b[1] - a[1]).slice(0, 12) };
+}
+
+// ---------- Cloudflare costs ----------
+// What Cloudflare costs, split by app. Needs one Secret: CF_API_TOKEN, a read-only Cloudflare API token
+// (the "Read all resources" template works). CF_ACCOUNT_ID is optional; it's looked up from the token.
+// Usage comes from Cloudflare's analytics, priced at the Workers Paid list rates below, so it's a close
+// estimate of the invoice, not the invoice itself.
+const CF_API = 'https://api.cloudflare.com/client/v4';
+const cfReady = (env) => !!env.CF_API_TOKEN;
+// included = free each month on Workers Paid, then `rate` dollars per `per` units. r2 = billed even without Workers Paid.
+const CF_PRICES = [
+  { key: 'requests', label: 'Worker requests', included: 10e6, per: 1e6, rate: 0.30 },
+  { key: 'cpuMs', label: 'Worker CPU time', unit: 'ms', included: 30e6, per: 1e6, rate: 0.02 },
+  { key: 'rowsRead', label: 'Database rows read', included: 25e9, per: 1e6, rate: 0.001 },
+  { key: 'rowsWritten', label: 'Database rows written', included: 50e6, per: 1e6, rate: 1.0 },
+  { key: 'd1GbMo', label: 'Database storage', unit: 'GB', included: 5, per: 1, rate: 0.75 },
+  { key: 'r2GbMo', label: 'File storage (R2)', unit: 'GB', included: 10, per: 1, rate: 0.015, r2: true },
+  { key: 'r2A', label: 'File uploads and lists (R2 Class A)', included: 1e6, per: 1e6, rate: 4.5, r2: true },
+  { key: 'r2B', label: 'File reads (R2 Class B)', included: 10e6, per: 1e6, rate: 0.36, r2: true },
+  { key: 'kvReads', label: 'KV reads', included: 10e6, per: 1e6, rate: 0.5 },
+  { key: 'kvWrites', label: 'KV writes', included: 1e6, per: 1e6, rate: 5 },
+  { key: 'kvDeletes', label: 'KV deletes', included: 1e6, per: 1e6, rate: 5 },
+  { key: 'kvLists', label: 'KV lists', included: 1e6, per: 1e6, rate: 5 },
+  { key: 'kvGbMo', label: 'KV storage', unit: 'GB', included: 1, per: 1, rate: 0.5 },
+];
+const R2_CLASS_A = new Set(['ListBuckets', 'PutBucket', 'ListObjects', 'PutObject', 'CopyObject', 'CompleteMultipartUpload', 'CreateMultipartUpload', 'LifecycleStorageTierTransition', 'ListMultipartUploads', 'UploadPart', 'UploadPartCopy', 'ListParts', 'PutBucketEncryption', 'PutBucketCors', 'PutBucketLifecycleConfiguration']);
+const R2_FREE = new Set(['DeleteObject', 'DeleteBucket', 'AbortMultipartUpload']);
+const cents = (v) => Math.round(v * 1e4) / 1e4;
+
+async function cfGet(env, path) {
+  const r = await fetch(CF_API + path, { headers: { Authorization: 'Bearer ' + env.CF_API_TOKEN } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.success === false) { const e = new Error(((d.errors || [])[0] || {}).message || 'Cloudflare said ' + r.status); e.status = r.status; throw e; }
+  return d.result;
+}
+async function cfGql(env, acct, field, filter, body) {
+  const query = '{ viewer { accounts(filter: {accountTag: "' + acct + '"}) { ' + field + '(limit: 10000, filter: {' + filter + '}) ' + body + ' } } }';
+  const r = await fetch(CF_API + '/graphql', { method: 'POST', headers: { Authorization: 'Bearer ' + env.CF_API_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ query }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || (d.errors && d.errors.length)) { const e = new Error(((d.errors || [])[0] || {}).message || 'Cloudflare analytics said ' + r.status); e.status = r.status; throw e; }
+  const a = (((d.data || {}).viewer || {}).accounts || [])[0] || {};
+  return a[field] || [];
+}
+async function cfAccount(env) {
+  const id = String(env.CF_ACCOUNT_ID || '').trim() || (await kvGet(env, 'cfAccount'));
+  if (id && /^[a-f0-9]{32}$/i.test(id)) return id;
+  const list = await cfGet(env, '/accounts?per_page=5');
+  if (!list || !list.length) throw new Error('The Cloudflare token can’t see an account. Check CF_API_TOKEN.');
+  await kvSet(env, 'cfAccount', list[0].id);
+  return list[0].id;
+}
+function costPeriod(which) {
+  const now = new Date(), last = which === 'last';
+  const y = now.getUTCFullYear(), m = now.getUTCMonth() - (last ? 1 : 0);
+  const start = Date.UTC(y, m, 1), next = Date.UTC(y, m + 1, 1), end = last ? next - 1000 : now.getTime();
+  const iso = (t) => new Date(t).toISOString().slice(0, 19) + 'Z';
+  return {
+    which: last ? 'last' : 'this', key: iso(start).slice(0, 7), closed: last,
+    label: new Date(start).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+    from: iso(start), to: iso(end), fromDay: iso(start).slice(0, 10), toDay: iso(end).slice(0, 10),
+    frac: last ? 1 : Math.min(1, Math.max(1 / 31, (end - start) / (next - start))),
+  };
+}
+// Which Worker binds which database, bucket and KV namespace. Changes rarely, so it's kept for a day.
+async function cfBindings(env, acct, scripts) {
+  const saved = (await kvGet(env, 'cfBindings', DAY_MS)) || {};
+  const todo = scripts.filter((s) => !saved[s]);
+  if (!todo.length) return saved;
+  let got = 0;
+  for (let i = 0; i < todo.length; i += 10) {
+    await Promise.all(todo.slice(i, i + 10).map(async (s) => {
+      try {
+        const set = await cfGet(env, '/accounts/' + acct + '/workers/scripts/' + encodeURIComponent(s) + '/settings');
+        saved[s] = ((set && set.bindings) || []).map((b) => (b.type === 'd1' ? ['d1', b.id || b.database_id] : b.type === 'r2_bucket' ? ['r2', b.bucket_name] : b.type === 'kv_namespace' ? ['kv', b.namespace_id] : null)).filter((b) => b && b[1]);
+        got++;
+      } catch {}
+    }));
+  }
+  if (got) await kvSet(env, 'cfBindings', saved);
+  return saved;
+}
+const normName = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+// The app a database, bucket or namespace belongs to: a Worker that binds it (the one named like it, if several), else a Worker named like it.
+function costOwner(type, id, name, scripts, bindings) {
+  const binders = scripts.filter((s) => (bindings[s] || []).some((b) => b[0] === type && b[1] === id));
+  const rn = normName(name);
+  let best = '', bestLen = 0;
+  for (const s of binders.length ? binders : scripts) {
+    const sn = normName(s), short = Math.min(sn.length, rn.length);
+    if (short >= 4 && (rn.startsWith(sn) || sn.startsWith(rn)) && short > bestLen) { best = s; bestLen = short; }
+  }
+  return best || binders.find((s) => !/^kme-?apps$/.test(s)) || binders[0] || '';
+}
+// Pure maths: usage per app in, dollars per app out.
+function costSplit(usage, plan, frac) {
+  const names = Object.keys(usage);
+  const totals = {}, metrics = [];
+  let usageCost = 0, projected = plan.fee;
+  for (const p of CF_PRICES) {
+    const total = names.reduce((t, n) => t + (usage[n][p.key] || 0), 0);
+    totals[p.key] = total;
+    const billed = plan.paid || p.r2;
+    const cost = billed ? (Math.max(0, total - p.included) / p.per) * p.rate : 0;
+    usageCost += cost;
+    if (billed) projected += (Math.max(0, total / frac - p.included) / p.per) * p.rate;
+    metrics.push({ key: p.key, label: p.label, unit: p.unit || '', total, included: p.included, cost: cents(cost) });
+  }
+  // Each app's usage at list price decides its share of the flat plan fee.
+  const weight = {}; let weightSum = 0;
+  for (const n of names) { weight[n] = CF_PRICES.reduce((t, p) => t + ((usage[n][p.key] || 0) / p.per) * p.rate, 0); weightSum += weight[n]; }
+  const apps = names.map((n) => {
+    let over = 0;
+    for (const m of metrics) if (m.cost && totals[m.key]) over += m.cost * ((usage[n][m.key] || 0) / totals[m.key]);
+    const share = weightSum ? weight[n] / weightSum : 1 / names.length;
+    return Object.assign({ name: n, fee: cents(plan.fee * share), usage: cents(over), cost: cents(plan.fee * share + over), share }, usage[n]);
+  }).sort((a, b) => b.cost - a.cost || b.requests - a.requests || a.name.localeCompare(b.name));
+  return { total: cents(plan.fee + usageCost), usageCost: cents(usageCost), projected: cents(projected), metrics, apps };
+}
+async function cfPlan(env, acct) {
+  try {
+    const subs = (await cfGet(env, '/accounts/' + acct + '/subscriptions')) || [];
+    const items = subs.filter((s) => Number(s.price) > 0 && !/cancel|expire/i.test(String(s.state || ''))).map((s) => {
+      const per = /year|annual/i.test(String(s.frequency || '')) ? 12 : /quarter/i.test(String(s.frequency || '')) ? 3 : 1;
+      return { name: (s.rate_plan && (s.rate_plan.public_name || s.rate_plan.id)) || 'Subscription', price: Number(s.price) / per };
+    });
+    return { source: 'billing', items, fee: items.reduce((t, i) => t + i.price, 0), paid: items.some((i) => /worker/i.test(i.name)) };
+  } catch {
+    const saved = await kvGet(env, 'cfFee');
+    const fee = typeof saved === 'number' ? saved : 5;
+    return { source: typeof saved === 'number' ? 'saved' : 'assumed', items: [], fee, paid: fee > 0 };
+  }
+}
+async function cost(env, which, fresh) {
+  if (!cfReady(env)) return { setup: false };
+  const per = costPeriod(which), cacheKey = 'cost:' + per.key;
+  if (!fresh) {
+    const c = await kvGet(env, cacheKey, per.closed ? 0 : 15 * 60000);
+    if (c && (!per.closed || c.final)) return c;
+  }
+  const acct = await cfAccount(env);
+  const notes = [];
+  const soft = (what, p) => p.catch((e) => { notes.push(what + ' couldn’t be read (' + clip(e.message, 120) + ').'); return []; });
+  const time = 'datetime_geq: "' + per.from + '", datetime_leq: "' + per.to + '"', days = 'date_geq: "' + per.fromDay + '", date_leq: "' + per.toDay + '"';
+  let cpuEstimated = false;
+  const workersQ = cfGql(env, acct, 'workersInvocationsAdaptive', time, '{ sum { requests errors cpuTimeUs } dimensions { scriptName } }')
+    .catch(async (e) => {
+      if (e.status === 401 || e.status === 403) throw e;
+      cpuEstimated = true; // older schema: no CPU total, so use requests x the typical CPU per request
+      return cfGql(env, acct, 'workersInvocationsAdaptive', time, '{ sum { requests errors } quantiles { cpuTimeP50 } dimensions { scriptName } }');
+    });
+  const [workers, scriptList, dbList, kvList, d1Ops, d1Size, r2Ops, r2Size, kvOps, kvSize, plan] = await Promise.all([
+    workersQ, // if this one fails the token is wrong, so let it throw
+    soft('The list of Workers', cfGet(env, '/accounts/' + acct + '/workers/scripts')),
+    soft('Database names', cfGet(env, '/accounts/' + acct + '/d1/database?per_page=100')),
+    soft('KV names', cfGet(env, '/accounts/' + acct + '/storage/kv/namespaces?per_page=100')),
+    soft('Database usage', cfGql(env, acct, 'd1AnalyticsAdaptiveGroups', days, '{ sum { rowsRead rowsWritten } dimensions { databaseId } }')),
+    soft('Database sizes', cfGql(env, acct, 'd1StorageAdaptiveGroups', days, '{ max { databaseSizeBytes } dimensions { databaseId } }')),
+    soft('R2 usage', cfGql(env, acct, 'r2OperationsAdaptiveGroups', time, '{ sum { requests } dimensions { actionType bucketName } }')),
+    soft('R2 sizes', cfGql(env, acct, 'r2StorageAdaptiveGroups', time, '{ max { payloadSize metadataSize } dimensions { bucketName } }')),
+    soft('KV usage', cfGql(env, acct, 'kvOperationsAdaptiveGroups', days, '{ sum { requests } dimensions { actionType namespaceId } }')),
+    soft('KV sizes', cfGql(env, acct, 'kvStorageAdaptiveGroups', days, '{ max { byteCount } dimensions { namespaceId } }')),
+    cfPlan(env, acct),
+  ]);
+  const scripts = [...new Set(scriptList.map((s) => s.id).concat(workers.map((w) => w.dimensions.scriptName)).filter(Boolean))];
+  const bindings = await cfBindings(env, acct, scripts).catch(() => ({}));
+  const usage = {}, parts = {};
+  const blank = () => Object.assign({ errors: 0, d1Bytes: 0, r2Bytes: 0, kvBytes: 0 }, Object.fromEntries(CF_PRICES.map((p) => [p.key, 0])));
+  const app = (n) => usage[n] || (usage[n] = blank());
+  for (const s of scripts) app(s);
+  for (const w of workers) {
+    const a = app(w.dimensions.scriptName), req = Number(w.sum.requests) || 0;
+    a.requests += req; a.errors += Number(w.sum.errors) || 0;
+    a.cpuMs += (cpuEstimated ? req * (Number((w.quantiles || {}).cpuTimeP50) || 0) : Number(w.sum.cpuTimeUs) || 0) / 1000;
+  }
+  const dbName = Object.fromEntries(dbList.map((d) => [d.uuid, d.name])), kvName = Object.fromEntries(kvList.map((k) => [k.id, k.title]));
+  // A database, bucket or namespace goes to its app; one nobody claims gets its own line.
+  const place = (type, id, name) => {
+    const owner = costOwner(type, id, name, scripts, bindings) || name || id;
+    (parts[owner] = parts[owner] || new Set()).add((type === 'd1' ? 'database ' : type === 'r2' ? 'bucket ' : 'KV ') + (name || id));
+    return app(owner);
+  };
+  const GB = 1e9;
+  for (const r of d1Ops) { const a = place('d1', r.dimensions.databaseId, dbName[r.dimensions.databaseId]); a.rowsRead += Number(r.sum.rowsRead) || 0; a.rowsWritten += Number(r.sum.rowsWritten) || 0; }
+  for (const r of d1Size) { const a = place('d1', r.dimensions.databaseId, dbName[r.dimensions.databaseId]), b = Number(r.max.databaseSizeBytes) || 0; a.d1Bytes += b; a.d1GbMo += (b / GB) * per.frac; }
+  for (const r of r2Ops) {
+    const t = r.dimensions.actionType, a = place('r2', r.dimensions.bucketName, r.dimensions.bucketName);
+    if (R2_FREE.has(t)) continue;
+    a[R2_CLASS_A.has(t) ? 'r2A' : 'r2B'] += Number(r.sum.requests) || 0;
+  }
+  for (const r of r2Size) { const a = place('r2', r.dimensions.bucketName, r.dimensions.bucketName), b = (Number(r.max.payloadSize) || 0) + (Number(r.max.metadataSize) || 0); a.r2Bytes += b; a.r2GbMo += (b / GB) * per.frac; }
+  const kvKey = { read: 'kvReads', write: 'kvWrites', delete: 'kvDeletes', list: 'kvLists' };
+  for (const r of kvOps) { const k = kvKey[String(r.dimensions.actionType || '').toLowerCase()]; if (k) place('kv', r.dimensions.namespaceId, kvName[r.dimensions.namespaceId])[k] += Number(r.sum.requests) || 0; }
+  for (const r of kvSize) { const a = place('kv', r.dimensions.namespaceId, kvName[r.dimensions.namespaceId]), b = Number(r.max.byteCount) || 0; a.kvBytes += b; a.kvGbMo += (b / GB) * per.frac; }
+  const split = costSplit(usage, plan, per.frac);
+  for (const a of split.apps) { a.parts = [...(parts[a.name] || [])].sort(); a.worker = scripts.includes(a.name); }
+  if (cpuEstimated) notes.push('CPU time is estimated from each app’s typical request.');
+  const out = Object.assign({ setup: true, at: Date.now(), final: per.closed, period: { which: per.which, key: per.key, label: per.label, closed: per.closed, frac: per.frac }, plan, notes }, split);
+  await kvSet(env, cacheKey, out);
+  return out;
+}
+async function costSetFee(env, fee) {
+  await kvSet(env, 'cfFee', Math.round(fee * 100) / 100);
+  await env.DB.prepare("DELETE FROM kv WHERE k LIKE 'cost:%'").run();
+  return { ok: true };
 }
