@@ -79,8 +79,8 @@ button.row:active { background: var(--card2); }
 .input:focus { border-color: var(--blue); }
 label span { display: block; font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--ink3); margin: 12px 0 6px; }
 nav.tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: rgba(10, 20, 40, .95); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
-nav.tabs .in { max-width: 860px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); }
-nav.tabs button { border: 0; background: none; padding: 9px 2px 8px; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 11px; font-weight: 700; color: var(--ink3); }
+nav.tabs .in { max-width: 860px; margin: 0 auto; display: grid; grid-template-columns: repeat(6, 1fr); }
+nav.tabs button { border: 0; background: none; min-width: 0; padding: 9px 1px 8px; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 11px; font-weight: 700; color: var(--ink3); }
 nav.tabs button svg { width: 22px; height: 22px; }
 nav.tabs button[aria-current="page"] { color: var(--volt); }
 .login { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px calc(24px + env(safe-area-inset-bottom)); }
@@ -113,8 +113,8 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     'sports-flyer': 'Sports Flyer', 'coach-comms': 'Coach Comms', 'wifi-scanner': 'WifiScanner', 'sportsbot': 'SportsBot'
   };
   var PLATS = { 'ios': 'iPhone (browser)', 'ios-app': 'iPhone app', 'ios-home': 'iPhone Home Screen', 'android': 'Android (browser)', 'android-app': 'Android app', 'android-home': 'Android Home Screen', 'web': 'Computer', 'web-home': 'Installed (computer)' };
-  var S = { me: null, tab: 'overview', days: 30, app: null, data: {}, q: '', busy: false, su: 'sportshub' };
-  try { var saved = JSON.parse(localStorage.getItem('kme_ui') || '{}'); if (saved.tab) S.tab = saved.tab; if (saved.days) S.days = saved.days; if (saved.su === 'mgc') S.su = 'mgc'; } catch (e) {}
+  var S = { me: null, tab: 'overview', days: 30, app: null, data: {}, q: '', busy: false, su: 'sportshub', costP: 'this' };
+  try { var saved = JSON.parse(localStorage.getItem('kme_ui') || '{}'); if (saved.tab) S.tab = saved.tab; if (saved.days) S.days = saved.days; if (saved.su === 'mgc') S.su = 'mgc'; if (saved.costP === 'last') S.costP = 'last'; } catch (e) {}
   var root = document.getElementById('root');
 
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -130,7 +130,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   function date(ts) { return ts ? new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '—'; }
   function dateTime(ts) { return ts ? new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'; }
   function shortDay(d) { var p = d.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); }
-  function save() { try { localStorage.setItem('kme_ui', JSON.stringify({ tab: S.tab, days: S.days, su: S.su })); } catch (e) {} }
+  function save() { try { localStorage.setItem('kme_ui', JSON.stringify({ tab: S.tab, days: S.days, su: S.su, costP: S.costP })); } catch (e) {} }
   function toast(t) { var el = document.createElement('div'); el.className = 'toast'; el.textContent = t; document.body.appendChild(el); setTimeout(function () { el.remove(); }, 2600); }
 
   function api(path, opts) {
@@ -177,6 +177,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     if (S.tab === 'sportshub') return S.su === 'mgc' ? load('mgc', '/api/mgc') : load('sportshub', '/api/sportshub');
     if (S.tab === 'appstore') return load('appstore:' + S.days, '/api/appstore?days=' + S.days);
     if (S.tab === 'errors') return load('errors:' + S.days, '/api/errors?days=' + S.days);
+    if (S.tab === 'cost') return load('cost:' + S.costP, '/api/cost?period=' + S.costP);
     if (S.tab === 'setup') return load('setup', '/api/setup');
   }
   function cur() {
@@ -184,6 +185,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     if (S.tab === 'sportshub') return S.su === 'mgc' ? S.data.mgc : S.data.sportshub;
     if (S.tab === 'appstore') return S.data['appstore:' + S.days];
     if (S.tab === 'errors') return S.data['errors:' + S.days];
+    if (S.tab === 'cost') return S.data['cost:' + S.costP];
     return S.data.setup;
   }
 
@@ -201,7 +203,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
       '</form></div>';
   }
   function LOGO(sz) { return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 64 64"><path d="M14 46V18h6v11l10-11h7L26 30l12 16h-7l-9-12-2 2v10z" fill="var(--volt)"/><circle cx="47" cy="42" r="5" fill="var(--blue)"/></svg>'; }
-  function loading(d) { return !d || (d.loading && !d.days && !d.accounts && !d.errors && !d.origin) ? '<div class="empty"><span class="spin"></span></div>' : d.error ? '<div class="card err-text">' + esc(d.error) + '</div>' : ''; }
+  function loading(d) { return !d || (d.loading && !d.days && !d.accounts && !d.errors && !d.origin && !d.apps) ? '<div class="empty"><span class="spin"></span></div>' : d.error ? '<div class="card err-text">' + esc(d.error) + '</div>' : ''; }
 
   function overviewHTML() {
     var d = cur(), w = loading(d); if (w) return w;
@@ -298,6 +300,55 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     h += '<h2>Where downloads came from</h2><div class="card">' + bars(d.countries, function (r) { return r[0] || 'Unknown'; }, function (r) { return r[1]; }) + '</div>';
     return h;
   }
+  // ----- Cloudflare costs -----
+  // Display names for Worker names. Any other Worker shows under its own name.
+  var CNAMES = {
+    'thesportshub': 'The Sports Hub', 'myguncollection': 'My Gun Collection', 'kmeapps': 'KME Apps', 'kme-apps': 'KME Apps', 'bigbigsguns': 'Big Big’s Guns',
+    'peytonsguns': 'Peyton’s Guns', 'amazonlist': 'AmazonList', 'bltc': 'BLTC', 'timesheet': 'Time Sheet', 'swampdonkey': 'Swamp Donkey',
+    'pitchcountpassport': 'Pitch Count Passport', 'thetournamenthub': 'The Tournament Hub', 'rulebookai': 'The Rulebook AI', 'scrimmagehub': 'ScrimmageHub',
+    'videogenerator': 'Video Generator', 'prbot': 'PR Bot', 'scheduler': 'Scheduler', 'eubankscalendar': 'Eubanks Calendar', 'lyricstosong': 'Lyrics to Song',
+    'tvseries': 'TV Series', 'dugoutlineup': 'Dugout Lineup', 'gsbaseballwalkout': 'GS Walkout Songs', 'sportsflyerapp': 'Sports Flyer', 'phantom-alt-bot': 'Coin Bot',
+    'coach-communication': 'Coach Comms', 'kalshi-bot': 'Kalshi Bot', 'tournament-live': 'Tournament Live', 'gs-scorebook-ai': 'GS Scorebook AI'
+  };
+  function usd(v) { v = Number(v || 0); return v > 0 && v < 0.005 ? '<$0.01' : '$' + v.toFixed(2); }
+  function big(v) { v = Number(v || 0); return v >= 1e9 ? (v / 1e9).toFixed(1) + 'B' : v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e4 ? Math.round(v / 1e3) + 'K' : n(Math.round(v)); }
+  function size(b) { b = Number(b || 0); return b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : b >= 1e3 ? Math.round(b / 1e3) + ' KB' : b + ' B'; }
+  function amount(m, v) { return m.unit === 'GB' ? (v < 0.01 && v > 0 ? '<0.01' : Number(v).toFixed(2)) + ' GB' : big(v) + (m.unit ? ' ' + m.unit : ''); }
+  function costSeg() {
+    return '<div style="margin-top:14px"><span class="seg">' + [['this', 'This month'], ['last', 'Last month']].map(function (x) { return '<button data-costp="' + x[0] + '" aria-pressed="' + (S.costP === x[0]) + '">' + x[1] + '</button>'; }).join('') + '</span></div>';
+  }
+  function costHTML() {
+    var d = cur(), w = loading(d); if (w) return '<h1>Costs</h1>' + w;
+    if (!d.setup) return '<h1>Costs</h1><p class="sub">What Cloudflare costs you, split by app.</p><div class="card small"><b>One step to turn this on.</b> KME Apps needs a read-only Cloudflare key so it can see each app’s usage.' +
+      '<ol style="margin:10px 0 0;padding-left:20px"><li>Cloudflare dashboard → profile icon → <b>API Tokens</b> → <b>Create Token</b> → use the <b>Read all resources</b> template → create it and copy the token.</li>' +
+      '<li>Workers &amp; Pages → the KME Apps Worker → Settings → Variables and Secrets → add a <b>Secret</b> named <code>CF_API_TOKEN</code> with that token.</li><li>Come back here and refresh.</li></ol></div>';
+    var p = d.period, live = !p.closed, plan = d.plan, total = d.total || 0;
+    var h = '<h1>Costs</h1><p class="sub">What Cloudflare costs you, split by app. ' + esc(p.label) + (live ? ' so far' : '') + '. Updated ' + esc(ago(d.at)) + '.</p>' +
+      '<div class="tiles"><div class="tile"><b>' + usd(total) + '</b><span>' + (live ? 'Total so far' : 'Total') + '</span></div><div class="tile"><b>' + usd(plan.fee) + '</b><span>Plan fee</span></div>' +
+      '<div class="tile' + (d.usageCost ? ' warn' : '') + '"><b>' + usd(d.usageCost) + '</b><span>Extra usage charges</span></div>' +
+      (live ? '<div class="tile"><b>' + usd(d.projected) + '</b><span>On pace for the month</span></div>' : '<div class="tile"><b>' + n(d.apps.length) + '</b><span>Apps</span></div>') + '</div>';
+    h += '<h2>Cost per app</h2><div class="list">' + d.apps.map(function (a) {
+      var stored = a.d1Bytes + a.r2Bytes + a.kvBytes, bits = [];
+      if (a.rowsRead) bits.push(big(a.rowsRead) + ' rows read');
+      if (a.rowsWritten) bits.push(big(a.rowsWritten) + ' written');
+      if (stored) bits.push(size(stored) + ' stored');
+      if (a.r2A + a.r2B) bits.push(big(a.r2A + a.r2B) + ' file requests');
+      return '<div class="row"><span class="grow"><div class="t">' + esc(CNAMES[a.name] || nm(a.name)) + (a.worker ? '' : ' <span class="chip amber">no app found</span>') + (a.usage ? ' <span class="chip red">' + usd(a.usage) + ' extra</span>' : '') + '</div>' +
+        '<div class="m">' + big(a.requests) + ' requests · ' + big(a.cpuMs) + ' ms CPU' + (a.errors ? ' · ' + big(a.errors) + ' errors' : '') + '</div>' + (bits.length ? '<div class="m" style="white-space:normal">' + esc(bits.join(' · ')) + '</div>' : '') + '</span>' +
+        '<span class="num">' + usd(a.cost) + '<small>' + (total ? Math.round(a.cost / total * 100) : 0) + '%</small></span></div>';
+    }).join('') + '</div>';
+    var used = d.metrics.filter(function (m) { return m.total > 0; });
+    h += '<h2>Usage against what’s included</h2><div class="card">' + (used.length ? '<div class="bars">' + used.map(function (m) {
+      var pct = Math.min(100, m.total / m.included * 100);
+      return '<div class="b"><span class="l" style="width:46%;white-space:normal">' + esc(m.label) + '<br><span class="muted small">' + esc(amount(m, m.total)) + ' of ' + esc(amount(m, m.included)) + '</span></span><span class="track"><span class="fill" style="width:' + Math.max(pct, 1).toFixed(1) + '%;display:block' + (m.cost ? ';background:var(--red)' : '') + '"></span></span><span class="n" style="width:58px">' + usd(m.cost) + '</span></div>';
+    }).join('') + '</div>' : '<div class="muted small">No usage yet this period.</div>') + '</div>';
+    h += '<h2>How this is worked out</h2><div class="card small">' +
+      (plan.source === 'billing' ? (plan.items.length ? 'Plan fees from your Cloudflare billing: ' + plan.items.map(function (i) { return esc(i.name) + ' ' + usd(i.price) + '/mo'; }).join(', ') + '.' : 'Your Cloudflare billing shows no paid plan, so there’s no monthly fee.') :
+        'The token can’t read billing, so the plan fee is ' + (plan.source === 'saved' ? 'the amount you entered' : 'assumed to be the $5 Workers Paid plan') + '. <div class="flex" style="margin:8px 0"><span>Monthly fee $</span><input class="input" data-fee inputmode="decimal" value="' + esc(plan.fee) + '" style="width:90px;padding:7px 10px"><button class="btn sm" data-act="feeSave">Save</button></div>') +
+      ' The plan fee is one flat charge, so each app gets a share of it sized by how much it used. Usage past what the plan includes is charged to the apps that used it. Usage comes from Cloudflare’s analytics at list prices for the calendar month (UTC), so expect small differences from the invoice. Domains and anything outside Workers, D1, R2 and KV aren’t counted.' +
+      (d.notes && d.notes.length ? '<div class="err-text">' + d.notes.map(esc).join('<br>') + '</div>' : '') + '</div>';
+    return h;
+  }
   function setupHTML() {
     var d = cur(), w = loading(d); if (w) return '<h1>Setup</h1>' + w;
     var slugs = Object.keys(NAMES);
@@ -308,6 +359,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
       '<div class="row"><span class="grow"><div class="t">Sports Hub sign-ups</div><div class="m">FIREBASE_SERVICE_ACCOUNT</div></span><span class="' + (d.sportsHub ? 'ok">On' : 'no">Not set') + '</span></div>' +
       '<div class="row"><span class="grow"><div class="t">My Gun Collection sign-ups</div><div class="m">MGC_DB database (set in wrangler.toml)</div></span><span class="' + (d.gunCollection ? 'ok">On' : 'no">Not set') + '</span></div>' +
       '<div class="row"><span class="grow"><div class="t">App Store downloads</div><div class="m">' + (d.appStore ? 'ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY, ASC_VENDOR' : 'Missing: ' + esc(d.appStoreMissing.join(', '))) + '</div></span><span class="' + (d.appStore ? 'ok">On' : 'no">Not set') + '</span></div>' +
+      '<div class="row"><span class="grow"><div class="t">Cloudflare costs</div><div class="m">CF_API_TOKEN (read-only Cloudflare API token)</div></span><span class="' + (d.costs ? 'ok">On' : 'no">Not set') + '</span></div>' +
       '</div>' +
       '<h2>Tracker</h2><div class="card small">Add this one line inside <code>&lt;head&gt;</code> of each app, with that app’s name in <code>data-app</code>. Visits and errors show up within seconds. It stores no names, emails or IP addresses.</div>' +
       '<div class="list" style="margin-top:10px">' + slugs.map(function (s) {
@@ -322,12 +374,13 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     ['sportshub', 'Sign-ups', '<circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'],
     ['appstore', 'App Store', '<path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'],
     ['errors', 'Errors', '<path d="M12 3l10 18H2L12 3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v5M12 18v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'],
+    ['cost', 'Costs', '<path d="M12 3v18M16.5 7.5c-.8-1.3-2.4-2-4.5-2-2.6 0-4.5 1.2-4.5 3.2 0 4.6 9.3 2 9.3 6.6 0 2-2 3.2-4.8 3.2-2.3 0-4-.8-4.9-2.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'],
     ['setup', 'Setup', '<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>']
   ];
   function render() {
     if (!S.me) { root.innerHTML = '<div class="login"><span class="spin"></span></div>'; return; }
     if (!S.me.signedIn) { root.innerHTML = loginHTML(); bindLogin(); return; }
-    var body = S.tab === 'overview' ? (S.app ? appHTML() : overviewHTML()) : S.tab === 'sportshub' ? suSeg() + (S.su === 'mgc' ? mgcHTML() : sportsHubHTML()) : S.tab === 'appstore' ? appStoreHTML() : S.tab === 'errors' ? errorsHTML() : setupHTML();
+    var body = S.tab === 'overview' ? (S.app ? appHTML() : overviewHTML()) : S.tab === 'sportshub' ? suSeg() + (S.su === 'mgc' ? mgcHTML() : sportsHubHTML()) : S.tab === 'appstore' ? appStoreHTML() : S.tab === 'errors' ? errorsHTML() : S.tab === 'cost' ? costSeg() + costHTML() : setupHTML();
     var showRange = S.tab === 'overview' || S.tab === 'appstore' || S.tab === 'errors';
     var focus = document.activeElement && document.activeElement.hasAttribute('data-q');
     root.innerHTML = '<header><div class="wrap hbar"><span class="logo">' + LOGO(26) + '</span><span class="brand grow">KME <span>Apps</span></span>' +
@@ -351,12 +404,17 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     var t = e.target.closest('button'); if (!t) return;
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.app = null; save(); window.scrollTo(0, 0); render(); loadTab(); return; }
     if (t.dataset.su) { S.su = t.dataset.su; S.q = ''; save(); render(); loadTab(); return; }
+    if (t.dataset.costp) { S.costP = t.dataset.costp; save(); render(); loadTab(); return; }
     if (t.dataset.days) { S.days = +t.dataset.days; save(); render(); loadTab(); return; }
     if (t.dataset.app) { S.app = t.dataset.app; window.scrollTo(0, 0); render(); loadTab(); return; }
     if (t.dataset.copy) { var v = t.dataset.copy; (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(function () { toast('Copied'); }, function () { prompt('Copy this line:', v); }); return; }
     var a = t.dataset.act;
     if (a === 'back') { S.app = null; render(); loadTab(); }
-    else if (a === 'reload') { if (S.tab === 'sportshub' && S.su !== 'mgc') return load('sportshub', '/api/sportshub?fresh=1'); loadTab(); }
+    else if (a === 'reload') { if (S.tab === 'sportshub' && S.su !== 'mgc') return load('sportshub', '/api/sportshub?fresh=1'); if (S.tab === 'cost') { if (S.data['cost:' + S.costP]) { S.data['cost:' + S.costP].loading = true; render(); } return load('cost:' + S.costP, '/api/cost?period=' + S.costP + '&fresh=1'); } loadTab(); }
+    else if (a === 'feeSave') {
+      var fee = parseFloat((root.querySelector('[data-fee]') || {}).value);
+      api('/api/cost/fee', { method: 'POST', body: { fee: fee } }).then(function () { toast('Saved'); S.data = {}; render(); loadTab(); }).catch(function (err) { if (err.message !== 'signin') toast(err.message); });
+    }
     else if (a === 'shRefresh') { S.data.sportshub.loading = true; render(); load('sportshub', '/api/sportshub?fresh=1'); }
     else if (a === 'ascSync') {
       S.busy = true; render();

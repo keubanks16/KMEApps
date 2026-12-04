@@ -6,6 +6,7 @@ Private analytics for all of Kollin's apps, in one place:
 - **Errors** your users hit, grouped, with how many people and when.
 - **Sports Hub sign-ups**: every account (email, joined, last active, teams) and every team (plan, owner, people).
 - **My Gun Collection sign-ups**: every account (username, when it was created, last sign-in, guns, Pro), read straight from that app's D1 database (`MGC_DB` binding in `wrangler.toml`, no secret needed).
+- **Costs**: what Cloudflare costs each month, split by app. Each app's requests, CPU time, database rows and storage, file storage and KV, the plan fee shared out by usage, and any charges past what the plan includes.
 - **App Store downloads**: first-time downloads, redownloads, updates and in-app purchases per app, by day and country.
 
 One Cloudflare Worker (`kme-apps`) serves the dashboard and stores data in the D1 database `kme-apps`. It's locked with one username and password.
@@ -23,7 +24,8 @@ One Cloudflare Worker (`kme-apps`) serves the dashboard and stores data in the D
    - `ASC_PRIVATE_KEY`: the whole text of the .p8 file
    - `ASC_VENDOR`: your vendor number (App Store Connect → Payments and Financial Reports, top left)
    Then open KME Apps → App Store → **Sync now** to load the last 30 days. After that it syncs every morning.
-5. **Tracker:** KME Apps → Setup lists the one line to add to each app's `<head>`:
+5. **Costs:** Cloudflare dashboard → profile icon → API Tokens → Create Token → **Read all resources** template. Add it as Secret `CF_API_TOKEN`. (Smallest set that works: Account Analytics Read, Workers Scripts Read, D1 Read, Workers KV Storage Read, Billing Read. Without Billing Read the plan fee is assumed to be $5 and can be changed on the Costs tab.) `CF_ACCOUNT_ID` is optional; it's looked up from the token. Costs are usage from Cloudflare's analytics at list prices for the calendar month, so they can differ a little from the invoice.
+6. **Tracker:** KME Apps → Setup lists the one line to add to each app's `<head>`:
    `<script src="https://kme-apps.<subdomain>.workers.dev/kme.js" data-app="sports-hub" defer></script>`
 
 ## Privacy
