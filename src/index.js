@@ -9,6 +9,7 @@
 //   KME_USER, KME_PASSWORD         your login
 //   FIREBASE_SERVICE_ACCOUNT       Sports Hub sign-ups (Firebase service account JSON)
 //   (My Gun Collection sign-ups need no secret: wrangler.toml binds that app's database as MGC_DB, read only here.)
+//   (The Rulebook AI sign-ups work the same way, through its database bound as RBA_DB.)
 //   ASC_KEY_ID, ASC_ISSUER_ID,     App Store downloads (App Store Connect API key,
 //   ASC_PRIVATE_KEY, ASC_VENDOR      Sales role or higher, and your vendor number)
 //   CF_API_TOKEN                   Cloudflare costs per app (read-only API token; CF_ACCOUNT_ID optional)
@@ -177,6 +178,7 @@ async function api(req, env, url, ctx) {
   if (p === '/api/errors') return json(await errors(env, days));
   if (p === '/api/sportshub') return json(await sportsHub(env, url.searchParams.get('fresh') === '1'));
   if (p === '/api/mgc') return json(await gunCollection(env));
+  if (p === '/api/rba') return json(await rulebookAI(env));
   if (p === '/api/appstore') return json(await appStore(env, days));
   if (p === '/api/appstore/sync' && req.method === 'POST') {
     if (!ascReady(env)) return json({ error: 'App Store keys aren’t set up yet.' }, 400);
@@ -190,6 +192,7 @@ async function api(req, env, url, ctx) {
     login: true,
     sportsHub: !!env.FIREBASE_SERVICE_ACCOUNT,
     gunCollection: !!env.MGC_DB,
+    rulebookAI: !!env.RBA_DB,
     appStore: ascReady(env),
     costs: cfReady(env),
     appStoreMissing: ['ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_PRIVATE_KEY', 'ASC_VENDOR'].filter((k) => !env[k]),
@@ -372,6 +375,45 @@ async function gunCollection(env) {
       new30: real.filter((a) => now - a.created < 30 * DAY_MS).length,
       pro: real.filter((a) => a.pro).length,
       withGuns: real.filter((a) => a.guns > 0).length,
+    },
+    days: list, daily: list.map((d) => perDay[d]),
+    accounts,
+  };
+}
+
+// ---------- The Rulebook AI ----------
+// Reads that app's own database (bound as RBA_DB). Never writes to it.
+// Test and Apple review accounts, plus your own emails listed in RBA_OWN_EMAILS (comma-separated, optional), stay out of the totals.
+const RBA_INTERNAL = /^(test[^@]*|[^@]*review[^@]*)@/i;
+const RBA_SESSION_DAYS = 90; // how long a Rulebook AI sign-in lasts; a session's start is its end minus this
+async function rulebookAI(env) {
+  if (!env.RBA_DB) return { setup: false };
+  const now = Date.now();
+  const own = String(env.RBA_OWN_EMAILS || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
+  let rows;
+  try {
+    rows = (await env.RBA_DB.prepare('SELECT u.email, u.created, u.used, u.sub_status, u.period_end, u.store, (SELECT MAX(s.exp) FROM sessions s WHERE s.uid = u.uid) AS last_exp, (SELECT MAX(r.at) FROM rulings r WHERE r.uid = u.uid) AS last_ruling FROM users u ORDER BY u.created DESC LIMIT 2000').all()).results;
+  } catch (e) {
+    // The app makes its tables the first time someone opens it; until then there is nothing to read.
+    if (/no such (table|column)/i.test(String((e && e.message) || e))) return { setup: true, at: now, empty: true, totals: { accounts: 0, new7: 0, new30: 0, pro: 0, asked: 0, rulings: 0 }, days: dayList(env, 30), daily: dayList(env, 30).map(() => 0), accounts: [] };
+    throw e;
+  }
+  const accounts = rows.map((r) => {
+    const pro = r.sub_status === 'active' || r.sub_status === 'trialing';
+    return { email: r.email || '', created: r.created || 0, lastLogin: r.last_exp ? r.last_exp - RBA_SESSION_DAYS * DAY_MS : 0, lastRuling: r.last_ruling || 0, rulings: r.used || 0, pro, store: pro ? (r.store === 'apple' ? 'App Store' : 'Website') : '', renews: pro ? r.period_end || 0 : 0, internal: RBA_INTERNAL.test(r.email || '') || own.includes(String(r.email || '').toLowerCase()) };
+  });
+  const real = accounts.filter((a) => !a.internal);
+  const list = dayList(env, 30), perDay = Object.fromEntries(list.map((d) => [d, 0]));
+  for (const a of real) { const d = dayOf(a.created, env); if (d in perDay) perDay[d]++; }
+  return {
+    setup: true, at: now,
+    totals: {
+      accounts: real.length,
+      new7: real.filter((a) => now - a.created < 7 * DAY_MS).length,
+      new30: real.filter((a) => now - a.created < 30 * DAY_MS).length,
+      pro: real.filter((a) => a.pro).length,
+      asked: real.filter((a) => a.rulings > 0).length,
+      rulings: real.reduce((t, a) => t + a.rulings, 0),
     },
     days: list, daily: list.map((d) => perDay[d]),
     accounts,
