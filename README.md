@@ -6,6 +6,7 @@ Private analytics for all of Kollin's apps, in one place:
 - **Errors** your users hit, grouped, with how many people and when.
 - **Sports Hub sign-ups**: every account (email, joined, last active, teams) and every team (plan, owner, people).
 - **My Gun Collection sign-ups**: every account (username, when it was created, last sign-in, guns, Pro), read straight from that app's D1 database (`MGC_DB` binding in `wrangler.toml`, no secret needed).
+- **The Rulebook AI sign-ups**: every account (email, when it was created, last sign-in, rulings asked, subscription), read straight from that app's D1 database (`RBA_DB` binding in `wrangler.toml`, no secret needed). Optional: add `RBA_OWN_EMAILS` (your own sign-in emails, comma-separated) on the Worker to keep your accounts out of the totals.
 - **Costs**: what Cloudflare costs each month, split by app. Each app's requests, CPU time, database rows and storage, file storage and KV, the plan fee shared out by usage, and any charges past what the plan includes.
 - **App Store downloads**: first-time downloads, redownloads, updates and in-app purchases per app, by day and country.
 

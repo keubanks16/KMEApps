@@ -105,7 +105,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   'use strict';
   // Display names for app slugs (data-app="..."). Any new slug still shows up on its own.
   var NAMES = {
-    'sports-hub': 'The Sports Hub', 'gs-hub': 'GS Baseball Hub', 'my-gun-collection': 'My Gun Collection',
+    'sports-hub': 'The Sports Hub', 'gs-hub': 'GS Baseball Hub', 'my-gun-collection': 'My Gun Collection', 'rulebook-ai': 'The Rulebook AI',
     'big-bigs-guns': 'Big Big’s Guns', 'peytons-guns': 'Peyton’s Guns', 'amazon-list': 'AmazonList', 'bltc': 'BLTC',
     'time-sheet': 'Time Sheet', 'swamp-donkey': 'Swamp Donkey', 'pitch-count-passport': 'Pitch Count Passport',
     'tournament-manager': 'Tournament Manager', 'tryout-form': 'GS Tryout Form', 'gs-fundraising': 'GS Fundraiser',
@@ -114,7 +114,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   };
   var PLATS = { 'ios': 'iPhone (browser)', 'ios-app': 'iPhone app', 'ios-home': 'iPhone Home Screen', 'android': 'Android (browser)', 'android-app': 'Android app', 'android-home': 'Android Home Screen', 'web': 'Computer', 'web-home': 'Installed (computer)' };
   var S = { me: null, tab: 'overview', days: 30, app: null, data: {}, q: '', busy: false, su: 'sportshub', costP: 'this' };
-  try { var saved = JSON.parse(localStorage.getItem('kme_ui') || '{}'); if (saved.tab) S.tab = saved.tab; if (saved.days) S.days = saved.days; if (saved.su === 'mgc') S.su = 'mgc'; if (saved.costP === 'last') S.costP = 'last'; } catch (e) {}
+  try { var saved = JSON.parse(localStorage.getItem('kme_ui') || '{}'); if (saved.tab) S.tab = saved.tab; if (saved.days) S.days = saved.days; if (saved.su === 'mgc' || saved.su === 'rba') S.su = saved.su; if (saved.costP === 'last') S.costP = 'last'; } catch (e) {}
   var root = document.getElementById('root');
 
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -174,7 +174,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   }
   function loadTab() {
     if (S.tab === 'overview') return S.app ? load('app:' + S.app + ':' + S.days, '/api/app?app=' + encodeURIComponent(S.app) + '&days=' + S.days) : load('overview:' + S.days, '/api/overview?days=' + S.days);
-    if (S.tab === 'sportshub') return S.su === 'mgc' ? load('mgc', '/api/mgc') : load('sportshub', '/api/sportshub');
+    if (S.tab === 'sportshub') return S.su === 'mgc' ? load('mgc', '/api/mgc') : S.su === 'rba' ? load('rba', '/api/rba') : load('sportshub', '/api/sportshub');
     if (S.tab === 'appstore') return load('appstore:' + S.days, '/api/appstore?days=' + S.days);
     if (S.tab === 'errors') return load('errors:' + S.days, '/api/errors?days=' + S.days);
     if (S.tab === 'cost') return load('cost:' + S.costP, '/api/cost?period=' + S.costP);
@@ -182,7 +182,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   }
   function cur() {
     if (S.tab === 'overview') return S.data[S.app ? 'app:' + S.app + ':' + S.days : 'overview:' + S.days];
-    if (S.tab === 'sportshub') return S.su === 'mgc' ? S.data.mgc : S.data.sportshub;
+    if (S.tab === 'sportshub') return S.su === 'mgc' ? S.data.mgc : S.su === 'rba' ? S.data.rba : S.data.sportshub;
     if (S.tab === 'appstore') return S.data['appstore:' + S.days];
     if (S.tab === 'errors') return S.data['errors:' + S.days];
     if (S.tab === 'cost') return S.data['cost:' + S.costP];
@@ -265,7 +265,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
       }).join('') : '<div class="row muted">No matches.</div>') + '</div>';
   }
   function suSeg() {
-    return '<div style="margin-top:14px"><span class="seg">' + [['sportshub', 'Sports Hub'], ['mgc', 'Gun Collection']].map(function (x) { return '<button data-su="' + x[0] + '" aria-pressed="' + (S.su === x[0]) + '">' + x[1] + '</button>'; }).join('') + '</span></div>';
+    return '<div style="margin-top:14px"><span class="seg">' + [['sportshub', 'Sports Hub'], ['mgc', 'Gun Collection'], ['rba', 'Rulebook AI']].map(function (x) { return '<button data-su="' + x[0] + '" aria-pressed="' + (S.su === x[0]) + '">' + x[1] + '</button>'; }).join('') + '</span></div>';
   }
   function mgcHTML() {
     var d = cur(), w = loading(d); if (w) return '<h1>My Gun Collection</h1>' + w;
@@ -283,6 +283,24 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
           '<div class="m">' + (a.handle ? '@' + esc(a.handle) + ' · ' : '') + (a.lastLogin ? 'last sign-in ' + esc(ago(a.lastLogin)) : 'not signed in now') + '</div></span>' +
           '<span class="num">' + n(a.guns) + '<small>' + (a.guns === 1 ? 'gun' : 'guns') + '</small></span></div>';
       }).join('') : '<div class="row muted">No matches.</div>') + '</div>';
+  }
+  function rbaHTML() {
+    var d = cur(), w = loading(d); if (w) return '<h1>The Rulebook AI</h1>' + w;
+    if (!d.setup) return '<h1>The Rulebook AI</h1><div class="card">Sign-ups need the app’s database connected to this Worker as <code>RBA_DB</code>. It’s set in <code>wrangler.toml</code>, so redeploy KME Apps.</div>';
+    var q = S.q.trim().toLowerCase(), t = d.totals;
+    var acc = d.accounts.filter(function (a) { return !q || a.email.toLowerCase().indexOf(q) >= 0; });
+    return '<h1>The Rulebook AI</h1><p class="sub">Every account created in the app or on the website, newest first. Test and Apple review accounts aren’t counted in the totals.</p>' +
+      '<div class="tiles"><div class="tile"><b>' + n(t.accounts) + '</b><span>Accounts</span></div><div class="tile"><b>' + n(t.new7) + '</b><span>New this week</span></div>' +
+      '<div class="tile"><b>' + n(t.pro) + '</b><span>Subscribed right now</span></div><div class="tile"><b>' + n(t.asked) + '</b><span>Have asked for a ruling</span></div></div>' +
+      '<p class="sub" style="margin-top:10px">' + n(t.rulings) + (t.rulings === 1 ? ' ruling' : ' rulings') + ' asked in all.</p>' +
+      '<h2>Sign-ups per day</h2><div class="card">' + barChart(d.daily, 'var(--volt)') + axis(d.days) + '</div>' +
+      '<input class="input search" data-q placeholder="Search emails" value="' + esc(S.q) + '">' +
+      '<h2>Newest accounts</h2><div class="list">' + (acc.length ? acc.map(function (a) {
+        return '<div class="row"><span class="grow"><div class="t">' + esc(a.email || 'No email') + (a.pro ? ' <span class="chip volt">Subscribed · ' + esc(a.store) + '</span>' : '') + (a.internal ? ' <span class="chip">test</span>' : '') + '</div>' +
+          '<div class="m">joined ' + esc(dateTime(a.created)) + ' · ' + esc(ago(a.created)) + '</div>' +
+          '<div class="m">' + (a.lastLogin ? 'last sign-in ' + esc(ago(a.lastLogin)) : 'not signed in now') + (a.lastRuling ? ' · last ruling ' + esc(ago(a.lastRuling)) : '') + (a.renews ? ' · renews ' + esc(date(a.renews)) : '') + '</div></span>' +
+          '<span class="num">' + n(a.rulings) + '<small>' + (a.rulings === 1 ? 'ruling' : 'rulings') + '</small></span></div>';
+      }).join('') : '<div class="row muted">' + (d.accounts.length ? 'No matches.' : 'No accounts yet.') + '</div>') + '</div>';
   }
   function appStoreHTML() {
     var d = cur(), w = loading(d); if (w) return '<h1>App Store</h1>' + w;
@@ -305,7 +323,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   var CNAMES = {
     'thesportshub': 'The Sports Hub', 'myguncollection': 'My Gun Collection', 'kmeapps': 'KME Apps', 'kme-apps': 'KME Apps', 'bigbigsguns': 'Big Big’s Guns',
     'peytonsguns': 'Peyton’s Guns', 'amazonlist': 'AmazonList', 'bltc': 'BLTC', 'timesheet': 'Time Sheet', 'swampdonkey': 'Swamp Donkey',
-    'pitchcountpassport': 'Pitch Count Passport', 'thetournamenthub': 'The Tournament Hub', 'rulebookai': 'The Rulebook AI', 'scrimmagehub': 'ScrimmageHub',
+    'pitchcountpassport': 'Pitch Count Passport', 'thetournamenthub': 'The Tournament Hub', 'rulebookai': 'The Rulebook AI', 'the-rulebook-ai': 'The Rulebook AI', 'scrimmagehub': 'ScrimmageHub',
     'videogenerator': 'Video Generator', 'prbot': 'PR Bot', 'scheduler': 'Scheduler', 'eubankscalendar': 'Eubanks Calendar', 'lyricstosong': 'Lyrics to Song',
     'tvseries': 'TV Series', 'dugoutlineup': 'Dugout Lineup', 'gsbaseballwalkout': 'GS Walkout Songs', 'sportsflyerapp': 'Sports Flyer', 'phantom-alt-bot': 'Coin Bot',
     'coach-communication': 'Coach Comms', 'kalshi-bot': 'Kalshi Bot', 'tournament-live': 'Tournament Live', 'gs-scorebook-ai': 'GS Scorebook AI'
@@ -358,6 +376,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
       '<div class="row"><span class="grow"><div class="t">Login</div><div class="m">KME_USER and KME_PASSWORD</div></span><span class="ok">On</span></div>' +
       '<div class="row"><span class="grow"><div class="t">Sports Hub sign-ups</div><div class="m">FIREBASE_SERVICE_ACCOUNT</div></span><span class="' + (d.sportsHub ? 'ok">On' : 'no">Not set') + '</span></div>' +
       '<div class="row"><span class="grow"><div class="t">My Gun Collection sign-ups</div><div class="m">MGC_DB database (set in wrangler.toml)</div></span><span class="' + (d.gunCollection ? 'ok">On' : 'no">Not set') + '</span></div>' +
+      '<div class="row"><span class="grow"><div class="t">The Rulebook AI sign-ups</div><div class="m">RBA_DB database (set in wrangler.toml). Optional: RBA_OWN_EMAILS keeps your own accounts out of the totals.</div></span><span class="' + (d.rulebookAI ? 'ok">On' : 'no">Not set') + '</span></div>' +
       '<div class="row"><span class="grow"><div class="t">App Store downloads</div><div class="m">' + (d.appStore ? 'ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY, ASC_VENDOR' : 'Missing: ' + esc(d.appStoreMissing.join(', '))) + '</div></span><span class="' + (d.appStore ? 'ok">On' : 'no">Not set') + '</span></div>' +
       '<div class="row"><span class="grow"><div class="t">Cloudflare costs</div><div class="m">CF_API_TOKEN (read-only Cloudflare API token)</div></span><span class="' + (d.costs ? 'ok">On' : 'no">Not set') + '</span></div>' +
       '</div>' +
@@ -380,7 +399,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   function render() {
     if (!S.me) { root.innerHTML = '<div class="login"><span class="spin"></span></div>'; return; }
     if (!S.me.signedIn) { root.innerHTML = loginHTML(); bindLogin(); return; }
-    var body = S.tab === 'overview' ? (S.app ? appHTML() : overviewHTML()) : S.tab === 'sportshub' ? suSeg() + (S.su === 'mgc' ? mgcHTML() : sportsHubHTML()) : S.tab === 'appstore' ? appStoreHTML() : S.tab === 'errors' ? errorsHTML() : S.tab === 'cost' ? costSeg() + costHTML() : setupHTML();
+    var body = S.tab === 'overview' ? (S.app ? appHTML() : overviewHTML()) : S.tab === 'sportshub' ? suSeg() + (S.su === 'mgc' ? mgcHTML() : S.su === 'rba' ? rbaHTML() : sportsHubHTML()) : S.tab === 'appstore' ? appStoreHTML() : S.tab === 'errors' ? errorsHTML() : S.tab === 'cost' ? costSeg() + costHTML() : setupHTML();
     var showRange = S.tab === 'overview' || S.tab === 'appstore' || S.tab === 'errors';
     var focus = document.activeElement && document.activeElement.hasAttribute('data-q');
     root.innerHTML = '<header><div class="wrap hbar"><span class="logo">' + LOGO(26) + '</span><span class="brand grow">KME <span>Apps</span></span>' +
@@ -410,7 +429,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     if (t.dataset.copy) { var v = t.dataset.copy; (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(function () { toast('Copied'); }, function () { prompt('Copy this line:', v); }); return; }
     var a = t.dataset.act;
     if (a === 'back') { S.app = null; render(); loadTab(); }
-    else if (a === 'reload') { if (S.tab === 'sportshub' && S.su !== 'mgc') return load('sportshub', '/api/sportshub?fresh=1'); if (S.tab === 'cost') { if (S.data['cost:' + S.costP]) { S.data['cost:' + S.costP].loading = true; render(); } return load('cost:' + S.costP, '/api/cost?period=' + S.costP + '&fresh=1'); } loadTab(); }
+    else if (a === 'reload') { if (S.tab === 'sportshub' && S.su === 'sportshub') return load('sportshub', '/api/sportshub?fresh=1'); if (S.tab === 'cost') { if (S.data['cost:' + S.costP]) { S.data['cost:' + S.costP].loading = true; render(); } return load('cost:' + S.costP, '/api/cost?period=' + S.costP + '&fresh=1'); } loadTab(); }
     else if (a === 'feeSave') {
       var fee = parseFloat((root.querySelector('[data-fee]') || {}).value);
       api('/api/cost/fee', { method: 'POST', body: { fee: fee } }).then(function () { toast('Saved'); S.data = {}; render(); loadTab(); }).catch(function (err) { if (err.message !== 'signin') toast(err.message); });
