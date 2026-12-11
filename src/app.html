@@ -9,7 +9,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="KME Apps">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a1428'/%3E%3Cpath d='M14 46V18h6v11l10-11h7L26 30l12 16h-7l-9-12-2 2v10z' fill='%23c6f24e'/%3E%3Ccircle cx='47' cy='42' r='5' fill='%234da3ff'/%3E%3C/svg%3E">
-<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%230a1428'/%3E%3Cpath d='M14 46V18h6v11l10-11h7L26 30l12 16h-7l-9-12-2 2v10z' fill='%23c6f24e'/%3E%3Ccircle cx='47' cy='42' r='5' fill='%234da3ff'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
 <title>KME Apps</title>
 <style>
 :root {
@@ -113,7 +114,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     'sports-flyer': 'Sports Flyer', 'coach-comms': 'Coach Comms', 'wifi-scanner': 'WifiScanner', 'sportsbot': 'SportsBot'
   };
   var PLATS = { 'ios': 'iPhone (browser)', 'ios-app': 'iPhone app', 'ios-home': 'iPhone Home Screen', 'android': 'Android (browser)', 'android-app': 'Android app', 'android-home': 'Android Home Screen', 'web': 'Computer', 'web-home': 'Installed (computer)' };
-  var S = { me: null, tab: 'overview', days: 30, app: null, data: {}, q: '', busy: false, su: 'sportshub', costP: 'this' };
+  var S = { me: null, tab: 'overview', days: 30, app: null, data: {}, q: '', busy: false, su: 'sportshub', costP: 'this', push: null };
   try { var saved = JSON.parse(localStorage.getItem('kme_ui') || '{}'); if (saved.tab) S.tab = saved.tab; if (saved.days) S.days = saved.days; if (saved.su === 'mgc' || saved.su === 'rba') S.su = saved.su; if (saved.costP === 'last') S.costP = 'last'; } catch (e) {}
   var root = document.getElementById('root');
 
@@ -178,7 +179,65 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
     if (S.tab === 'appstore') return load('appstore:' + S.days, '/api/appstore?days=' + S.days);
     if (S.tab === 'errors') return load('errors:' + S.days, '/api/errors?days=' + S.days);
     if (S.tab === 'cost') return load('cost:' + S.costP, '/api/cost?period=' + S.costP);
-    if (S.tab === 'setup') return load('setup', '/api/setup');
+    if (S.tab === 'setup') { pushCheck(); return load('setup', '/api/setup'); }
+  }
+
+  // ----- notifications on this phone -----
+  // S.push.state: 'none' (this browser can't), 'home' (iPhone: add to Home Screen first), 'blocked', 'off', 'on'
+  function pushCan() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+  function pushCheck() {
+    if (!pushCan()) {
+      var ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      S.push = { state: ios && !navigator.standalone ? 'home' : 'none' }; return;
+    }
+    navigator.serviceWorker.register('/sw.js').then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
+      S.push = { state: sub ? 'on' : Notification.permission === 'denied' ? 'blocked' : 'off', endpoint: sub ? sub.endpoint : '' };
+      // Keep the Worker's copy current in case it lost this phone.
+      if (sub) api('/api/push/on', { method: 'POST', body: { sub: sub.toJSON(), quiet: true } }).catch(function () {});
+      render();
+    }).catch(function () { S.push = { state: 'none' }; render(); });
+  }
+  function pushKey(k) {
+    var raw = atob(k.replace(/-/g, '+').replace(/_/g, '/')), out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function pushOn() {
+    var key = S.data.setup && S.data.setup.push && S.data.setup.push.key; if (!key) return;
+    S.busy = true; render();
+    Notification.requestPermission().then(function (perm) {
+      if (perm !== 'granted') throw new Error(perm === 'denied' ? 'Notifications are blocked for KME Apps. Allow them in your phone’s Settings.' : 'Notifications weren’t allowed.');
+      return navigator.serviceWorker.ready;
+    }).then(function (reg) {
+      return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey(key) });
+    }).then(function (sub) {
+      return api('/api/push/on', { method: 'POST', body: { sub: sub.toJSON() } });
+    }).then(function (r) { toast(r.sent === false ? 'On, but the first notification didn’t go out. Tap Send a test.' : 'Notifications are on'); })
+      .catch(function (err) { if (err.message !== 'signin') toast(err.message || 'Couldn’t turn notifications on.'); })
+      .then(function () { S.busy = false; pushCheck(); loadTab(); });
+  }
+  function pushOff() {
+    S.busy = true; render();
+    navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
+      if (!sub) return;
+      var ep = sub.endpoint;
+      return sub.unsubscribe().then(function () { return api('/api/push/off', { method: 'POST', body: { endpoint: ep } }); });
+    }).then(function () { toast('Notifications are off on this phone'); })
+      .catch(function (err) { if (err.message !== 'signin') toast(err.message); })
+      .then(function () { S.busy = false; pushCheck(); loadTab(); });
+  }
+  function pushHTML(d) {
+    var st = (S.push || {}).state, p = d.push || {}, w = p.watch;
+    var dis = S.busy ? ' disabled' : '';
+    var body = st === 'on' ? '<div class="flex" style="gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm" data-act="pushTest"' + dis + '>Send a test</button><button class="btn sm" data-act="pushOff"' + dis + '>Turn off on this phone</button></div>' :
+      st === 'off' ? '<div style="margin-top:10px"><button class="btn" data-act="pushOn"' + dis + '>Turn on notifications</button></div>' :
+      st === 'blocked' ? '<div class="err-text">Notifications are blocked for KME Apps on this phone. Allow them in Settings → Notifications → KME Apps, then come back here.</div>' :
+      st === 'home' ? '<div style="margin-top:10px"><b>First, put KME Apps on your Home Screen:</b><ol style="margin:8px 0 0;padding-left:20px"><li>In Safari, tap the <b>Share</b> button.</li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li><li>Open KME Apps from the new icon, sign in, and come back to <b>Setup</b>.</li></ol></div>' :
+      st === 'none' ? '<div class="err-text">This browser can’t receive notifications. On an iPhone, open KME Apps from its Home Screen icon (iOS 16.4 or newer).</div>' : '';
+    return '<h2>Notifications</h2><div class="card small">Get a notification on your phone when someone creates an account in The Sports Hub, My Gun Collection or The Rulebook AI. KME Apps checks every 5 minutes. Test and review accounts are skipped.' + body +
+      '<div class="muted" style="margin-top:10px">' + (p.devices ? p.devices + (p.devices === 1 ? ' phone has' : ' phones have') + ' notifications on.' : 'No phone has notifications on yet.') +
+      (w && w.at ? ' Last check ' + ago(w.at) + '.' + (w.lastSent ? ' Last new account sent ' + ago(w.lastSent) + '.' : '') : '') + '</div>' +
+      (w && w.notes && w.notes.length ? '<div class="err-text">' + w.notes.map(esc).join('<br>') + '</div>' : '') + '</div>';
   }
   function cur() {
     if (S.tab === 'overview') return S.data[S.app ? 'app:' + S.app + ':' + S.days : 'overview:' + S.days];
@@ -379,7 +438,7 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
       '<div class="row"><span class="grow"><div class="t">The Rulebook AI sign-ups</div><div class="m">RBA_DB database (set in wrangler.toml). Optional: RBA_OWN_EMAILS keeps your own accounts out of the totals.</div></span><span class="' + (d.rulebookAI ? 'ok">On' : 'no">Not set') + '</span></div>' +
       '<div class="row"><span class="grow"><div class="t">App Store downloads</div><div class="m">' + (d.appStore ? 'ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY, ASC_VENDOR' : 'Missing: ' + esc(d.appStoreMissing.join(', '))) + '</div></span><span class="' + (d.appStore ? 'ok">On' : 'no">Not set') + '</span></div>' +
       '<div class="row"><span class="grow"><div class="t">Cloudflare costs</div><div class="m">CF_API_TOKEN (read-only Cloudflare API token)</div></span><span class="' + (d.costs ? 'ok">On' : 'no">Not set') + '</span></div>' +
-      '</div>' +
+      '</div>' + pushHTML(d) +
       '<h2>Tracker</h2><div class="card small">Add this one line inside <code>&lt;head&gt;</code> of each app, with that app’s name in <code>data-app</code>. Visits and errors show up within seconds. It stores no names, emails or IP addresses.</div>' +
       '<div class="list" style="margin-top:10px">' + slugs.map(function (s) {
         return '<div class="row" style="flex-direction:column;align-items:stretch;gap:6px"><div class="flex"><b class="grow">' + esc(NAMES[s]) + '</b><button class="btn sm" data-copy="' + esc(snip(s)) + '">Copy</button></div><code class="code">' + esc(snip(s)) + '</code></div>';
@@ -439,6 +498,9 @@ code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
       S.busy = true; render();
       api('/api/appstore/sync?days=' + Math.min(S.days, 60), { method: 'POST' }).then(function (r) { toast(r.failed && r.failed.length ? 'Synced ' + r.days + ' days. Apple didn’t answer for ' + r.failed.length + ' (' + r.failed.join(', ') + '), will retry next sync.' : r.days ? 'Synced ' + r.days + ' days' : 'Already up to date'); }).catch(function (err) { if (err.message !== 'signin') toast(err.message); }).then(function () { S.busy = false; loadTab(); });
     }
+    else if (a === 'pushOn') pushOn();
+    else if (a === 'pushOff') pushOff();
+    else if (a === 'pushTest') { api('/api/push/test', { method: 'POST' }).then(function () { toast('Test sent'); }).catch(function (err) { if (err.message !== 'signin') toast(err.message); }); }
     else if (a === 'logout') { api('/api/logout', { method: 'POST' }).then(function () { S.me = { signedIn: false, setup: true }; S.data = {}; render(); }); }
   });
   root.addEventListener('input', function (e) { if (e.target.hasAttribute('data-q')) { S.q = e.target.value; render(); } });
