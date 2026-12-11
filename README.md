@@ -8,6 +8,7 @@ Private analytics for all of Kollin's apps, in one place:
 - **My Gun Collection sign-ups**: every account (username, when it was created, last sign-in, guns, Pro), read straight from that app's D1 database (`MGC_DB` binding in `wrangler.toml`, no secret needed).
 - **The Rulebook AI sign-ups**: every account (email, when it was created, last sign-in, rulings asked, subscription), read straight from that app's D1 database (`RBA_DB` binding in `wrangler.toml`, no secret needed). Optional: add `RBA_OWN_EMAILS` (your own sign-in emails, comma-separated) on the Worker to keep your accounts out of the totals.
 - **Costs**: what Cloudflare costs each month, split by app. Each app's requests, CPU time, database rows and storage, file storage and KV, the plan fee shared out by usage, and any charges past what the plan includes.
+- **Notifications**: a notification on your phone when someone creates an account in The Sports Hub, My Gun Collection or The Rulebook AI. KME Apps checks every 5 minutes and skips test and review accounts. Turn it on from Setup → Notifications after adding KME Apps to your Home Screen (iPhone needs iOS 16.4 or newer). No secret to add: the Worker makes its own push keys and keeps them in its database.
 - **App Store downloads**: first-time downloads, redownloads, updates and in-app purchases per app, by day and country.
 
 One Cloudflare Worker (`kme-apps`) serves the dashboard and stores data in the D1 database `kme-apps`. It's locked with one username and password.

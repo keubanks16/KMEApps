@@ -22,9 +22,10 @@ binding = "RBA_DB"
 database_name = "rulebook-ai"
 database_id = "ebb69534-cc76-440d-8852-64bb062fb502"
 
+# Every 5 minutes: look for new accounts and send a notification.
 # Daily: pull yesterday's App Store downloads and clear visits older than 400 days.
 [triggers]
-crons = ["17 15 * * *"]
+crons = ["*/5 * * * *", "17 15 * * *"]
 
 [vars]
 TZ = "America/New_York"

@@ -4,6 +4,7 @@
 //   /kme.js      the tracker each app loads: counts visits and reports errors
 //   /t           where the tracker sends them (public, write-only)
 //   /api/*       dashboard data (login required)
+//   /sw.js       receives notifications on a phone that has KME Apps on its Home Screen
 //
 // Secrets (Cloudflare → Worker → Settings → Variables and Secrets):
 //   KME_USER, KME_PASSWORD         your login
@@ -15,6 +16,7 @@
 //   CF_API_TOKEN                   Cloudflare costs per app (read-only API token; CF_ACCOUNT_ID optional)
 import APP_HTML from './app.html';
 import TRACKER from './kme.txt';
+import { ICON_180, ICON_192, ICON_512 } from './icons.js';
 
 const DAY_MS = 86400000;
 const SESSION_DAYS = 30;
@@ -29,15 +31,20 @@ export default {
       if (url.pathname === '/t') return await collect(req, env, ctx);
       if (url.pathname.startsWith('/api/')) return await api(req, env, url, ctx);
       if (url.pathname === '/' || url.pathname === '/index.html') return page();
+      if (url.pathname === '/sw.js') return new Response(SW_JS, { headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-cache' } });
+      if (url.pathname === '/manifest.webmanifest') return new Response(JSON.stringify(MANIFEST), { headers: { 'content-type': 'application/manifest+json; charset=utf-8', 'cache-control': 'public, max-age=3600' } });
+      if (ICONS[url.pathname]) return new Response(Uint8Array.from(atob(ICONS[url.pathname]), (c) => c.charCodeAt(0)), { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
       if (url.pathname === '/favicon.ico') return new Response(null, { status: 204 });
       return new Response('Not found', { status: 404 });
     } catch (e) {
       return json({ error: String((e && e.message) || e) }, 500);
     }
   },
-  async scheduled(_ev, env, ctx) {
+  async scheduled(ev, env, ctx) {
     ctx.waitUntil((async () => {
       await ensure(env);
+      // Every 5 minutes: look for new accounts and notify. Once a day: everything below.
+      if (ev && ev.cron === WATCH_CRON) return watchAccounts(env);
       if (ascReady(env)) await ascSync(env, 3).catch(() => {});
       // Keep this month's costs warm, and lock in last month's while Cloudflare still has all of its usage.
       if (cfReady(env)) { await cost(env, 'this', true).catch(() => {}); await cost(env, 'last', false).catch(() => {}); }
@@ -64,6 +71,7 @@ async function ensure(env) {
     env.DB.prepare('CREATE INDEX IF NOT EXISTS dl_day ON downloads(day)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS logins (ts INTEGER NOT NULL, ok INTEGER NOT NULL, who TEXT)'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, ts INTEGER)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, ts INTEGER NOT NULL)'),
   ]);
   ENSURED = true;
 }
@@ -187,7 +195,11 @@ async function api(req, env, url, ctx) {
   }
   if (p === '/api/cost') return json(await cost(env, url.searchParams.get('period') === 'last' ? 'last' : 'this', url.searchParams.get('fresh') === '1'));
   if (p === '/api/cost/fee' && req.method === 'POST') { let d = {}; try { d = await req.json(); } catch {} const fee = Number(d.fee); if (!(fee >= 0 && fee <= 10000)) return json({ error: 'Enter the monthly fee as a number, like 5.' }, 400); return json(await costSetFee(env, fee)); }
+  if (p === '/api/push/on' && req.method === 'POST') { let d = {}; try { d = await req.json(); } catch {} return json(await pushOn(env, url, d)); }
+  if (p === '/api/push/off' && req.method === 'POST') { let d = {}; try { d = await req.json(); } catch {} await env.DB.prepare('DELETE FROM push_subs WHERE endpoint = ?').bind(String(d.endpoint || '')).run(); return json({ ok: true }); }
+  if (p === '/api/push/test' && req.method === 'POST') { const r = await pushAll(env, { title: 'KME Apps', body: 'Test notification. New accounts will show up like this.' }); if (!r.sent) return json({ error: r.devices ? 'The notification couldn’t be sent' + (r.error ? ' (' + r.error + ')' : '') + '. Turn notifications off and on again.' : 'No phone has notifications turned on yet.' }, 400); return json(r); }
   if (p === '/api/setup') return json({
+    push: { key: (await vapid(env)).pub, devices: ((await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subs').first()) || {}).n || 0, watch: await kvGet(env, 'watch') },
     origin: url.origin,
     login: true,
     sportsHub: !!env.FIREBASE_SERVICE_ACCOUNT,
@@ -250,6 +262,164 @@ async function errors(env, days) {
   const since = Date.now() - days * DAY_MS;
   const r = await env.DB.prepare("SELECT app, msg, src, plat, COUNT(*) AS n, COUNT(DISTINCT dev) AS devs, MIN(ts) AS first, MAX(ts) AS last FROM events WHERE kind = 'error' AND ts >= ? GROUP BY app, msg, src ORDER BY last DESC LIMIT 100").bind(since).all();
   return { errors: r.results };
+}
+
+// ---------- notifications ----------
+// Web push, straight from this Worker to the phone (Home Screen app). No outside service and no secret to add:
+// the Worker makes its own signing keys the first time and keeps them in its database.
+const WATCH_CRON = '*/5 * * * *';
+const ICONS = { '/apple-touch-icon.png': ICON_180, '/icon-192.png': ICON_192, '/icon-512.png': ICON_512 };
+const MANIFEST = {
+  name: 'KME Apps', short_name: 'KME Apps', start_url: '/', scope: '/', display: 'standalone', background_color: '#0a1428', theme_color: '#0a1428',
+  icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }],
+};
+const SW_JS = `// KME Apps: shows notifications sent by the Worker.
+self.addEventListener('install', function () { self.skipWaiting(); });
+self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });
+self.addEventListener('push', function (e) {
+  var d = {}; try { d = e.data.json(); } catch (err) {}
+  e.waitUntil(self.registration.showNotification(d.title || 'KME Apps', { body: d.body || '', icon: '/icon-192.png', data: { url: d.url || '/' } }));
+});
+self.addEventListener('notificationclick', function (e) {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+    for (var i = 0; i < list.length; i++) if ('focus' in list[i]) return list[i].focus();
+    return self.clients.openWindow((e.notification.data && e.notification.data.url) || '/');
+  }));
+});
+`;
+const PUSH_HOSTS = /(^|\.)(push\.apple\.com|googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
+const bytes = (s) => Uint8Array.from(unb64u(s), (c) => c.charCodeAt(0));
+function cat(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+async function vapid(env) {
+  let v = await kvGet(env, 'vapid');
+  if (v && v.jwk && v.pub) return v;
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  v = { jwk: await crypto.subtle.exportKey('jwk', pair.privateKey), pub: b64u(await crypto.subtle.exportKey('raw', pair.publicKey)) };
+  await env.DB.prepare('INSERT OR IGNORE INTO kv (k, v, ts) VALUES (?, ?, ?)').bind('vapid', JSON.stringify(v), Date.now()).run();
+  return (await kvGet(env, 'vapid')) || v;
+}
+// Encrypts a message for one phone (RFC 8291, aes128gcm).
+async function pushEncrypt(sub, text) {
+  const uaPub = bytes(sub.p256dh), auth = bytes(sub.auth);
+  const eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
+  const uaKey = await crypto.subtle.importKey('raw', uaPub, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, eph.privateKey, 256));
+  const hkdf = async (ikm, salt, info, len) => new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']), len * 8));
+  const ikm = await hkdf(shared, auth, cat(enc.encode('WebPush: info\0'), uaPub, asPub), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(ikm, salt, enc.encode('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hkdf(ikm, salt, enc.encode('Content-Encoding: nonce\0'), 12);
+  const key = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
+  const body = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, cat(enc.encode(text), new Uint8Array([2]))));
+  return cat(salt, new Uint8Array([0, 0, 16, 0, asPub.length]), asPub, body);
+}
+async function pushOne(v, sub, msg) {
+  const origin = new URL(sub.endpoint).origin;
+  const key = await crypto.subtle.importKey('jwk', v.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const unsigned = b64uStr(JSON.stringify({ typ: 'JWT', alg: 'ES256' })) + '.' + b64uStr(JSON.stringify({ aud: origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: v.sub || 'https://kmeapps.com' }));
+  const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, enc.encode(unsigned));
+  return fetch(sub.endpoint, { method: 'POST', headers: { Authorization: 'vapid t=' + unsigned + '.' + b64u(sig) + ', k=' + v.pub, 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high' }, body: await pushEncrypt(sub, JSON.stringify(msg)) });
+}
+// Sends to every phone that turned notifications on. A phone that turned them off (404/410) is forgotten.
+async function pushAll(env, msg) {
+  const subs = (await env.DB.prepare('SELECT endpoint, p256dh, auth FROM push_subs').all()).results;
+  const out = { devices: subs.length, sent: 0, error: '' };
+  if (!subs.length) return out;
+  const v = await vapid(env);
+  for (const sub of subs) {
+    try {
+      const r = await pushOne(v, sub, msg);
+      if (r.ok) out.sent++;
+      else { out.error = 'push service said ' + r.status; if (r.status === 404 || r.status === 410) await env.DB.prepare('DELETE FROM push_subs WHERE endpoint = ?').bind(sub.endpoint).run(); }
+    } catch (e) { out.error = clip((e && e.message) || e, 120); }
+  }
+  return out;
+}
+async function pushOn(env, url, d) {
+  const sub = d.sub || {}, keys = sub.keys || {};
+  let host = ''; try { const u = new URL(sub.endpoint); if (u.protocol === 'https:') host = u.hostname; } catch {}
+  if (!PUSH_HOSTS.test(host) || !/^[\w-]{80,100}$/.test(keys.p256dh || '') || !/^[\w-]{16,32}$/.test(keys.auth || '')) throw new Error('That phone’s notification details didn’t come through. Try again.');
+  const v = await vapid(env);
+  if (v.sub !== url.origin) await kvSet(env, 'vapid', Object.assign(v, { sub: url.origin }));
+  const had = await env.DB.prepare('SELECT 1 AS x FROM push_subs WHERE endpoint = ?').bind(sub.endpoint).first();
+  await env.DB.prepare('INSERT INTO push_subs (endpoint, p256dh, auth, ts) VALUES (?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth').bind(sub.endpoint, keys.p256dh, keys.auth, Date.now()).run();
+  // A phone turning this on for the first time gets a hello, so you know it works.
+  if (!had && !d.quiet) {
+    const r = await pushOne(v, { endpoint: sub.endpoint, p256dh: keys.p256dh, auth: keys.auth }, { title: 'KME Apps', body: 'Notifications are on. You’ll hear about every new account.' }).catch(() => null);
+    return { ok: true, sent: !!(r && r.ok) };
+  }
+  return { ok: true };
+}
+
+// New accounts, per app, made after `since`. Each returns { latest, who: [names] } and skips test and review accounts.
+async function hubNew(env, since) {
+  if (!env.FIREBASE_SERVICE_ACCOUNT) return null;
+  const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT);
+  const tok = await googleToken(sa, 'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/cloud-platform');
+  let latest = 0, page = ''; const found = [];
+  for (let n = 0; n < 20; n++) {
+    const r = await fetch('https://identitytoolkit.googleapis.com/v1/projects/' + sa.project_id + '/accounts:batchGet?maxResults=1000' + (page ? '&nextPageToken=' + encodeURIComponent(page) : ''), { headers: { Authorization: 'Bearer ' + tok } });
+    if (!r.ok) throw new Error('Couldn’t list Sports Hub accounts (' + r.status + ').');
+    const d = await r.json();
+    for (const u of d.users || []) {
+      const created = Number(u.createdAt) || 0;
+      if (created > latest) latest = created;
+      // Accounts with no email and no sign-in method are guests, not sign-ups.
+      if (created > since && (u.email || (u.providerUserInfo || []).length)) found.push({ created, who: u.email || u.displayName || 'New account' });
+    }
+    if (!d.nextPageToken) break;
+    page = d.nextPageToken;
+  }
+  return { latest, who: found.sort((a, b) => a.created - b.created).map((x) => x.who) };
+}
+async function mgcNew(env, since) {
+  if (!env.MGC_DB) return null;
+  const rows = (await env.MGC_DB.prepare('SELECT username, created FROM users WHERE created > ? ORDER BY created LIMIT 200').bind(since).all()).results;
+  const top = await env.MGC_DB.prepare('SELECT MAX(created) AS m FROM users').first();
+  return { latest: (top && top.m) || 0, who: rows.filter((r) => !MGC_INTERNAL.test(r.username)).map((r) => r.username) };
+}
+async function rbaNew(env, since) {
+  if (!env.RBA_DB) return null;
+  const own = String(env.RBA_OWN_EMAILS || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
+  let rows, top;
+  try {
+    rows = (await env.RBA_DB.prepare('SELECT email, created FROM users WHERE created > ? ORDER BY created LIMIT 200').bind(since).all()).results;
+    top = await env.RBA_DB.prepare('SELECT MAX(created) AS m FROM users').first();
+  } catch (e) { if (/no such (table|column)/i.test(String((e && e.message) || e))) return { latest: 0, who: [] }; throw e; }
+  return { latest: (top && top.m) || 0, who: rows.filter((r) => !RBA_INTERNAL.test(r.email || '') && !own.includes(String(r.email || '').toLowerCase())).map((r) => r.email || 'New account') };
+}
+const WATCHED = [['sports-hub', 'The Sports Hub', hubNew], ['my-gun-collection', 'My Gun Collection', mgcNew], ['rulebook-ai', 'The Rulebook AI', rbaNew]];
+// Runs every 5 minutes. Remembers the newest account it has seen in each app and notifies about anything newer.
+async function watchAccounts(env) {
+  const now = Date.now(), notes = [];
+  const subs = ((await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subs').first()) || {}).n || 0;
+  let sent = 0;
+  for (const [slug, name, find] of WATCHED) {
+    try {
+      const seen = await kvGet(env, 'seen:' + slug);
+      // First look at an app, or nobody listening: just remember where things stand.
+      const since = typeof seen === 'number' ? seen : now;
+      const r = await find(env, since);
+      if (!r) continue;
+      const mark = Math.max(since, r.latest || 0);
+      if (typeof seen === 'number' && subs && r.who.length) {
+        const who = r.who.slice(-5).reverse();
+        const p = await pushAll(env, { title: name + ': ' + (r.who.length === 1 ? 'new account' : r.who.length + ' new accounts'), body: who.join(', ') + (r.who.length > who.length ? ' and ' + (r.who.length - who.length) + ' more' : '') });
+        // Nothing went out (phone unreachable right now): leave the mark so the next run tries again.
+        if (!p.sent && p.devices) { notes.push(name + ': ' + (p.error || 'not sent')); continue; }
+        sent += r.who.length;
+      }
+      if (mark !== seen) await kvSet(env, 'seen:' + slug, mark);
+    } catch (e) { notes.push(name + ': ' + clip((e && e.message) || e, 120)); }
+  }
+  const last = (await kvGet(env, 'watch')) || {};
+  await kvSet(env, 'watch', { at: now, notes, lastSent: sent ? now : last.lastSent || 0 });
 }
 
 // ---------- Google (Sports Hub) ----------
